@@ -3,6 +3,7 @@ import { View, ActivityIndicator, StyleSheet } from 'react-native';
 import { supabase } from './lib/supabase';
 import LoginScreen from './screens/LoginScreen';
 import CashierScreen from './screens/CashierScreen';
+import AdminScreen from './screens/AdminScreen';
 
 export default function App() {
   const [session, setSession] = useState(null);
@@ -31,6 +32,10 @@ export default function App() {
     return <View style={s.center}><ActivityIndicator size="large" color="#4f46e5" /></View>;
   }
   if (!session) return <LoginScreen />;
+
+  if (String(profile.role).toLowerCase() === 'admin') {
+    return <AdminScreen userId={session.user.id} adminName={profile.username} />;
+  }
 
   return <CashierScreen userId={session.user.id} cashierName={profile.username} />;
 }
