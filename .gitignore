@@ -1,0 +1,30 @@
+# dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# generated native folders (Expo regenerates these)
+/ios
+/android
+
+# secrets, keep your real keys out of GitHub
+.env
+.env.*
+!.env.example
+
+# logs and OS junk
+*.log
+npm-debug.*
+.DS_Store
+Thumbs.db
+
+# signing keys
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
