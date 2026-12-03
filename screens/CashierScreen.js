@@ -17,10 +17,14 @@ export default function CashierScreen({ userId, cashierName }) {
   const [report, setReport] = useState(null);
 
   useEffect(() => {
-    supabase.from('products').select('id, name, price, category').order('name')
+    supabase.from('product_variants')
+      .select('id, size_label, price, products!inner(name, category, active)')
+      .eq('products.active', true)
       .then(({ data, error }) => {
         if (error) Alert.alert('Error', error.message);
-        setProducts(data || []);
+        setProducts((data || [])
+          .map((v) => ({ id: v.id, name: v.products.name, size: v.size_label, category: v.products.category || 'Other', price: Number(v.price) }))
+          .sort((a, b) => a.name.localeCompare(b.name) || a.price - b.price));
         setLoading(false);
       });
   }, []);
@@ -40,16 +44,13 @@ export default function CashierScreen({ userId, cashierName }) {
 
   const checkOut = async () => {
     if (change < 0) return Alert.alert('Insufficient amount', `Still needs ${peso(-change)}.`);
-    const { error } = await supabase.from('sales').insert({
-      cashier_id: userId,
-      total,
-      payment_mode: mode,
-      amount_paid: paid,
-      change,
-      items: cart.map(({ id, name, price, qty }) => ({ id, name, price, qty })),
+    const { data, error } = await supabase.rpc('place_order', {
+      p_payment_method: mode,
+      p_amount_received: paid,
+      p_items: cart.map((i) => ({ variant_id: i.id, quantity: i.qty })),
     });
     if (error) return Alert.alert('Checkout failed', error.message);
-    Alert.alert('Sale complete', `Change: ${peso(change)}`);
+    Alert.alert('Sale complete', `Change: ${peso(data?.change ?? change)}`);
     setCart([]);
     setReceived('');
     setMode('Cash');
@@ -59,14 +60,14 @@ export default function CashierScreen({ userId, cashierName }) {
   const endOfDay = async () => {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
-    const { data, error } = await supabase.from('sales').select('total, payment_mode')
+    const { data, error } = await supabase.from('orders').select('total, payment_method')
       .eq('cashier_id', userId).gte('created_at', start.toISOString());
     if (error) return Alert.alert('Error', error.message);
     const sum = (rows) => rows.reduce((a, r) => a + Number(r.total), 0);
     setReport({
       count: data.length,
       total: sum(data),
-      byMode: MODES.map((m) => [m, sum(data.filter((r) => r.payment_mode === m))]),
+      byMode: MODES.map((m) => [m, sum(data.filter((r) => r.payment_method === m))]),
     });
   };
 
@@ -111,6 +112,7 @@ export default function CashierScreen({ userId, cashierName }) {
           <TouchableOpacity style={s.card} onPress={() => addProduct(item)}>
             <Text style={s.cardCategory}>{item.category}</Text>
             <Text style={s.cardName}>{item.name}</Text>
+            <Text style={s.itemSub}>{item.size}</Text>
             <Text style={s.cardPrice}>{peso(item.price)}</Text>
           </TouchableOpacity>
         )}
@@ -123,7 +125,7 @@ export default function CashierScreen({ userId, cashierName }) {
           {cart.map((i) => (
             <View key={i.id} style={s.cartItem}>
               <View style={s.flex}>
-                <Text style={s.itemName}>{i.name}</Text>
+                <Text style={s.itemName}>{i.name} ({i.size})</Text>
                 <Text style={s.itemSub}>{peso(i.price)} × {i.qty}</Text>
               </View>
               <TouchableOpacity style={s.qtyBtn} onPress={() => removeProduct(i.id)}><Text style={s.qtyText}>−</Text></TouchableOpacity>
