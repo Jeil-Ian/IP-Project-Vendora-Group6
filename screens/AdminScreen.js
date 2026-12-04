@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, TouchableOpacity, ScrollView, TextInput, Modal, Switch, Alert, ActivityIndicator, RefreshControl, StyleSheet } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { createClient } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 
 const MODES = ['Cash', 'GCash', 'Card'];
@@ -12,6 +13,19 @@ const dayKey = (d) => { const x = new Date(d); return x.getFullYear() + '-' + pa
 const stamp = (d) => { const x = new Date(d); return x.toLocaleDateString() + ' ' + pad(x.getHours()) + ':' + pad(x.getMinutes()); };
 const itemsOf = (sale) => (Array.isArray(sale.items) ? sale.items : []);
 const num = (v) => Number(String(v).replace(',', '.'));
+const DOMAIN = '@vendora.local'; // hidden suffix used by LoginScreen, so new accounts can sign in with just a username
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const UNITS = ['g', 'kg', 'ml', 'L', 'pcs'];
+const short = (v) => (v >= 1000 ? (v / 1000).toFixed(1).replace('.0', '') + 'k' : String(Math.round(v)));
+const weekStart = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+const monthKey = (d) => { const x = new Date(d); return x.getFullYear() + '-' + pad(x.getMonth() + 1); };
+const periodLabel = (kind, k) => {
+  const [y, m, d] = k.split('-').map(Number);
+  if (kind === 'month') return MONTHS[m - 1] + ' ' + y;
+  if (kind === 'week') return 'Week of ' + MONTHS[m - 1] + ' ' + d;
+  return WEEKDAYS[new Date(y, m - 1, d).getDay()] + ', ' + MONTHS[m - 1] + ' ' + d;
+};
 
 function Chips({ opts, cur, on }) {
   return (
@@ -38,6 +52,9 @@ export default function AdminScreen({ userId, adminName }) {
   const [openSale, setOpenSale] = useState(null);
   const [form, setForm] = useState(null);
   const [stockForm, setStockForm] = useState(null);
+  const [ingForm, setIngForm] = useState(null);
+  const [acctForm, setAcctForm] = useState(null);
+  const [bsPeriod, setBsPeriod] = useState('day');
 
   const load = async () => {
     const [a, b, c, d] = await Promise.all([
@@ -77,8 +94,9 @@ export default function AdminScreen({ userId, adminName }) {
   const cashiers = useMemo(() => staff.filter((p) => String(p.role).toLowerCase() === 'cashier'), [staff]);
 
   const inRange = useMemo(() => {
-    const from = range === 0 ? null : new Date(Date.now() - (range === 1 ? 0 : range * 864e5));
-    if (range === 1) from.setHours(0, 0, 0, 0);
+    // Calendar days: "Today" starts at midnight, "7 days" = today and the 6 days before it
+    let from = null;
+    if (range !== 0) { from = new Date(); from.setHours(0, 0, 0, 0); from.setDate(from.getDate() - (range - 1)); }
     return sales.filter((x) => (!from || new Date(x.created_at) >= from) && (cashier === 'all' || x.cashier_id === cashier));
   }, [sales, range, cashier]);
 
@@ -96,6 +114,24 @@ export default function AdminScreen({ userId, adminName }) {
     const topList = Object.entries(top).sort((a, b) => b[1].qty - a[1].qty).slice(0, 5);
     return { total, byMode, dayList, topList, max: Math.max(1, ...dayList.map((d) => d[1])) };
   }, [inRange]);
+
+  // Best seller of every day / week / month (uses all loaded sales, so it does not depend on the range chips)
+  const bestSellers = useMemo(() => {
+    const keyOf = { day: dayKey, week: (d) => dayKey(weekStart(d)), month: monthKey }[bsPeriod];
+    const buckets = {};
+    sales.filter((x) => cashier === 'all' || x.cashier_id === cashier).forEach((x) => {
+      const b = buckets[keyOf(x.created_at)] || (buckets[keyOf(x.created_at)] = {});
+      itemsOf(x).forEach((i) => {
+        const t = b[i.product] || (b[i.product] = { name: i.product, qty: 0, rev: 0 });
+        t.qty += i.qty; t.rev += i.qty * i.price;
+      });
+    });
+    const limit = { day: 7, week: 8, month: 6 }[bsPeriod];
+    return Object.keys(buckets).sort().reverse().slice(0, limit).map((k) => {
+      const list = Object.values(buckets[k]).sort((a, b) => b.qty - a.qty || b.rev - a.rev);
+      return { key: k, label: periodLabel(bsPeriod, k), top: list[0], next: list.slice(1, 3) };
+    }).filter((b) => b.top);
+  }, [sales, cashier, bsPeriod]);
 
   // ----- Products (a product has one or more sizes, each with its own price) -----
   const openNewProduct = () => setForm({ name: '', category: '', active: true, variants: [{ size_label: 'Regular', price: '' }] });
@@ -160,6 +196,62 @@ export default function AdminScreen({ userId, adminName }) {
     load();
   };
 
+  const saveIngredient = async () => {
+    const f = ingForm, name = f.name.trim(), unit = f.unit.trim();
+    const reorder = num(f.reorder || 0), start = num(f.stock || 0);
+    if (!name || !unit) return setIngForm({ ...f, err: 'Name and unit are required.' });
+    if (isNaN(reorder) || reorder < 0 || isNaN(start) || start < 0) return setIngForm({ ...f, err: 'Stock and reorder level must be 0 or more.' });
+    if (ingredients.some((i) => i.id !== f.id && i.name.toLowerCase() === name.toLowerCase())) return setIngForm({ ...f, err: 'That ingredient already exists.' });
+    setIngForm({ ...f, busy: true, err: null });
+    if (f.id) {
+      const { error } = await supabase.from('ingredients').update({ name, unit, reorder_level: reorder }).eq('id', f.id);
+      if (error) return setIngForm({ ...f, busy: false, err: error.message });
+    } else {
+      const { data, error } = await supabase.from('ingredients').insert({ name, unit, stock: 0, reorder_level: reorder }).select('id').single();
+      if (error) return setIngForm({ ...f, busy: false, err: error.message });
+      if (start > 0) {
+        // Go through the same function as restocking, so the starting stock is logged like any other movement
+        const r = await supabase.rpc('restock_ingredient', { p_ingredient: data.id, p_amount: start, p_reason: 'restock' });
+        if (r.error) { load(); return setIngForm({ ...f, id: data.id, busy: false, err: 'Ingredient added, but starting stock failed: ' + r.error.message }); }
+      }
+    }
+    setIngForm(null);
+    load();
+  };
+
+  // Keep the same capitalisation the existing accounts already use in the database
+  const capitalRoles = staff.some((p) => /^[A-Z]/.test(p.role || ''));
+  const roleValue = (r) => (capitalRoles ? r.charAt(0).toUpperCase() + r.slice(1) : r);
+
+  const saveAccount = async () => {
+    const f = acctForm;
+    if (f.id) {
+      if (f.id === userId && f.role !== 'admin') return setAcctForm({ ...f, err: 'You cannot remove your own admin access.' });
+      setAcctForm({ ...f, busy: true, err: null });
+      const { error } = await supabase.from('profiles').update({ role: roleValue(f.role) }).eq('id', f.id);
+      if (error) return setAcctForm({ ...f, busy: false, err: error.message });
+      setAcctForm(null);
+      return load();
+    }
+    const name = f.username.trim().toLowerCase();
+    if (!/^[a-z0-9._-]{3,}$/.test(name)) return setAcctForm({ ...f, err: 'Username needs 3+ letters or numbers, no spaces or @.' });
+    if (f.password.length < 6) return setAcctForm({ ...f, err: 'Password needs at least 6 characters.' });
+    if (staff.some((p) => String(p.username).toLowerCase() === name)) return setAcctForm({ ...f, err: 'That username is already taken.' });
+    setAcctForm({ ...f, busy: true, err: null });
+    // A separate client that does not keep a session, so creating the account never logs the admin out
+    const tmp = createClient(process.env.EXPO_PUBLIC_SUPABASE_URL, process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY,
+      { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
+    const { data, error } = await tmp.auth.signUp({ email: name + DOMAIN, password: f.password, options: { data: { username: name, role: roleValue(f.role) } } });
+    if (error) return setAcctForm({ ...f, busy: false, err: error.message });
+    if (!data.user || (data.user.identities && data.user.identities.length === 0)) return setAcctForm({ ...f, busy: false, err: 'That username is already taken.' });
+    const { error: pe } = await supabase.from('profiles').upsert({ id: data.user.id, username: name, role: roleValue(f.role) });
+    if (pe) { load(); return setAcctForm({ ...f, busy: false, err: 'Login created, but the profile could not be saved: ' + pe.message }); }
+    setAcctForm(null);
+    load();
+  };
+
+  const rangeName = (RANGES.find((r) => r[0] === range) || [0, ''])[1];
+
   if (loading) return <View style={s.center}><ActivityIndicator size="large" color="#4f46e5" /></View>;
 
   const cashierChips = <Chips opts={[['all', 'All cashiers'], ...cashiers.map((c) => [c.id, c.username || 'Cashier'])]} cur={cashier} on={setCashier} />;
@@ -175,7 +267,7 @@ export default function AdminScreen({ userId, adminName }) {
       </View>
       {stats.topList[0] && (
         <View style={s.best}>
-          <Text style={s.bestLabel}>🏆 Best seller</Text>
+          <Text style={s.bestLabel}>🏆 Best seller · {rangeName}</Text>
           <Text style={s.bestName}>{stats.topList[0][0]}</Text>
           <Text style={s.bestSub}>{stats.topList[0][1].qty} sold · {peso(stats.topList[0][1].rev)}</Text>
         </View>
@@ -191,15 +283,32 @@ export default function AdminScreen({ userId, adminName }) {
       )}
       <View style={s.panel}>
         <Text style={s.panelTitle}>Sales trend</Text>
-        {stats.dayList.length === 0 && <Text style={s.empty}>No sales in this range.</Text>}
-        <View style={s.bars}>
-          {stats.dayList.map(([k, v]) => (
-            <View key={k} style={s.barCol}>
-              <View style={[s.bar, { height: Math.max(3, (v / stats.max) * 100) + '%' }]} />
-              <Text style={s.barLabel}>{k.slice(8)}</Text>
+        {stats.dayList.length === 0 ? <Text style={s.empty}>No sales in this range.</Text> : (
+          <View style={s.chart}>
+            {stats.dayList.map(([k, v]) => (
+              <View key={k} style={s.barCol}>
+                <Text style={s.barValue} numberOfLines={1}>{short(v)}</Text>
+                <View style={[s.bar, { height: Math.max(3, Math.round((v / stats.max) * 100)) }]} />
+                <Text style={s.barLabel}>{k.slice(5).replace('-', '/')}</Text>
+              </View>
+            ))}
+          </View>
+        )}
+      </View>
+      <View style={s.panel}>
+        <Text style={s.panelTitle}>Best sellers over time</Text>
+        <Chips opts={[['day', 'Daily'], ['week', 'Weekly'], ['month', 'Monthly']]} cur={bsPeriod} on={setBsPeriod} />
+        {bestSellers.length === 0 && <Text style={s.empty}>No sales yet.</Text>}
+        {bestSellers.map((b) => (
+          <View key={b.key} style={s.line}>
+            <View style={s.flex}>
+              <Text style={s.sub}>{b.label}</Text>
+              <Text style={s.bold}>🏆 {b.top.name}</Text>
+              {b.next.length > 0 && <Text style={s.sub}>Then: {b.next.map((n) => `${n.name} (${n.qty})`).join(', ')}</Text>}
             </View>
-          ))}
-        </View>
+            <Text style={s.bold}>{b.top.qty} sold</Text>
+          </View>
+        ))}
       </View>
       <View style={s.panel}>
         <Text style={s.panelTitle}>By payment mode</Text>
@@ -218,32 +327,50 @@ export default function AdminScreen({ userId, adminName }) {
     </>
   );
 
-  const Sales = () => (
-    <>
-      <Chips opts={RANGES} cur={range} on={setRange} />
-      {cashierChips}
-      <View style={s.panel}>
-        {inRange.length === 0 && <Text style={s.empty}>No sales found.</Text>}
-        {inRange.slice(0, 100).map((x) => (
-          <View key={x.id}>
-            <TouchableOpacity style={s.line} onPress={() => setOpenSale(openSale === x.id ? null : x.id)}>
-              <View style={s.flex}>
-                <Text style={s.bold}>{x.payment_mode} · {peso(x.total)}</Text>
-                <Text style={s.sub}>{stamp(x.created_at)} · {nameOf(x.cashier_id)}</Text>
+  const Sales = () => {
+    const rows = inRange.slice(0, 200), groups = [];
+    rows.forEach((x) => {
+      const k = dayKey(x.created_at);
+      let g = groups[groups.length - 1];
+      if (!g || g.key !== k) { g = { key: k, rows: [], total: 0 }; groups.push(g); }
+      g.rows.push(x); g.total += x.total;
+    });
+    return (
+      <>
+        <Chips opts={RANGES} cur={range} on={setRange} />
+        {cashierChips}
+        <Text style={s.summary}>{rangeName}: {inRange.length} sale{inRange.length === 1 ? '' : 's'} · {peso(stats.total)}{inRange.length > 200 ? ' (showing the latest 200)' : ''}</Text>
+        <View style={s.panel}>
+          {inRange.length === 0 && <Text style={s.empty}>No sales for {rangeName.toLowerCase()}.</Text>}
+          {groups.map((g) => (
+            <View key={g.key}>
+              <View style={s.dayHead}>
+                <Text style={s.dayHeadText}>{periodLabel('day', g.key)}</Text>
+                <Text style={s.dayHeadText}>{g.rows.length} · {peso(g.total)}</Text>
               </View>
-              <Text style={s.sub}>{openSale === x.id ? '▲' : '▼'}</Text>
-            </TouchableOpacity>
-            {openSale === x.id && (
-              <View style={s.detail}>
-                {itemsOf(x).map((i, n) => <View key={n} style={s.detailRow}><Text>{i.name} × {i.qty}</Text><Text>{peso(i.price * i.qty)}</Text></View>)}
-                <View style={s.detailRow}><Text style={s.sub}>Paid / change</Text><Text>{peso(x.amount_paid)} / {peso(Math.max(0, x.amount_paid - x.total))}</Text></View>
-              </View>
-            )}
-          </View>
-        ))}
-      </View>
-    </>
-  );
+              {g.rows.map((x) => (
+                <View key={x.id}>
+                  <TouchableOpacity style={s.line} onPress={() => setOpenSale(openSale === x.id ? null : x.id)}>
+                    <View style={s.flex}>
+                      <Text style={s.bold}>{x.payment_mode} · {peso(x.total)}</Text>
+                      <Text style={s.sub}>{stamp(x.created_at)} · {nameOf(x.cashier_id)}</Text>
+                    </View>
+                    <Text style={s.sub}>{openSale === x.id ? '▲' : '▼'}</Text>
+                  </TouchableOpacity>
+                  {openSale === x.id && (
+                    <View style={s.detail}>
+                      {itemsOf(x).map((i, n) => <View key={n} style={s.detailRow}><Text>{i.name} × {i.qty}</Text><Text>{peso(i.price * i.qty)}</Text></View>)}
+                      <View style={s.detailRow}><Text style={s.sub}>Paid / change</Text><Text>{peso(x.amount_paid)} / {peso(Math.max(0, x.amount_paid - x.total))}</Text></View>
+                    </View>
+                  )}
+                </View>
+              ))}
+            </View>
+          ))}
+        </View>
+      </>
+    );
+  };
 
   const Products = () => (
     <>
@@ -267,6 +394,9 @@ export default function AdminScreen({ userId, adminName }) {
 
   const Inventory = () => (
     <>
+      <TouchableOpacity style={s.primary} onPress={() => setIngForm({ name: '', unit: 'g', stock: '', reorder: '' })}>
+        <Text style={s.primaryText}>+ Add ingredient</Text>
+      </TouchableOpacity>
       {lowStock.length > 0 && (
         <View style={s.warn}><Text style={s.warnText}>⚠ {lowStock.length} ingredient{lowStock.length > 1 ? 's are' : ' is'} at or below the reorder level.</Text></View>
       )}
@@ -275,7 +405,7 @@ export default function AdminScreen({ userId, adminName }) {
         {ingredients.map((g) => {
           const low = Number(g.stock) <= Number(g.reorder_level);
           return (
-            <TouchableOpacity key={g.id} style={s.line} onPress={() => setStockForm({ id: g.id, name: g.name, unit: g.unit, amount: '' })}>
+            <TouchableOpacity key={g.id} style={s.line} onPress={() => setStockForm({ id: g.id, name: g.name, unit: g.unit, reorder: g.reorder_level, amount: '' })}>
               <View style={s.flex}>
                 <Text style={s.bold}>{g.name}</Text>
                 <Text style={s.sub}>Reorder at {Number(g.reorder_level)} {g.unit}</Text>
@@ -288,23 +418,28 @@ export default function AdminScreen({ userId, adminName }) {
           );
         })}
       </View>
-      <Text style={s.hint}>Stock goes down automatically with every sale. Tap an ingredient to add or remove stock.</Text>
+      <Text style={s.hint}>Stock goes down automatically with every sale. Tap an ingredient to add or remove stock, or to edit its details.</Text>
     </>
   );
 
   const Staff = () => (
-    <View style={s.panel}>
-      {staff.length === 0 && <Text style={s.empty}>No accounts found.</Text>}
-      {staff.map((p) => (
-        <View key={p.id} style={s.line}>
-          <View style={s.flex}>
-            <Text style={s.bold}>{p.username || '(no username)'}</Text>
-            <Text style={s.sub}>{sales.filter((x) => x.cashier_id === p.id).length} sales recorded</Text>
-          </View>
-          <Text style={s.role}>{p.role}</Text>
-        </View>
-      ))}
-    </View>
+    <>
+      <TouchableOpacity style={s.primary} onPress={() => setAcctForm({ username: '', password: '', role: 'cashier' })}>
+        <Text style={s.primaryText}>+ Add account</Text>
+      </TouchableOpacity>
+      <View style={s.panel}>
+        {staff.length === 0 && <Text style={s.empty}>No accounts found.</Text>}
+        {staff.map((p) => (
+          <TouchableOpacity key={p.id} style={s.line} onPress={() => setAcctForm({ id: p.id, username: p.username, role: String(p.role).toLowerCase() })}>
+            <View style={s.flex}>
+              <Text style={s.bold}>{p.username || '(no username)'}{p.id === userId ? '  (you)' : ''}</Text>
+              <Text style={s.sub}>{sales.filter((x) => x.cashier_id === p.id).length} sales recorded</Text>
+            </View>
+            <Text style={s.role}>{p.role}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+    </>
   );
 
   return (
@@ -388,8 +523,64 @@ export default function AdminScreen({ userId, adminName }) {
                 onChangeText={(v) => setStockForm({ ...stockForm, amount: v, err: null })} autoFocus />
               {stockForm.err && <Text style={s.error}>{stockForm.err}</Text>}
               <TouchableOpacity style={s.primary} onPress={saveStock}><Text style={s.primaryText}>Update stock</Text></TouchableOpacity>
+              <TouchableOpacity style={s.cancel} onPress={() => { setIngForm({ id: stockForm.id, name: stockForm.name, unit: stockForm.unit, reorder: String(Number(stockForm.reorder)) }); setStockForm(null); }}><Text style={s.link}>Edit name, unit or reorder level</Text></TouchableOpacity>
               <TouchableOpacity style={s.cancel} onPress={() => setStockForm(null)}><Text style={s.cancelText}>Cancel</Text></TouchableOpacity>
             </View>
+          )}
+        </View>
+      </Modal>
+
+      <Modal visible={!!ingForm} transparent animationType="slide" onRequestClose={() => setIngForm(null)}>
+        <View style={s.backdrop}>
+          {ingForm && (
+            <ScrollView style={s.sheetWrap} contentContainerStyle={s.sheet} keyboardShouldPersistTaps="handled">
+              <Text style={s.sheetTitle}>{ingForm.id ? 'Edit ingredient' : 'New ingredient'}</Text>
+              <Text style={s.label}>Name</Text>
+              <TextInput style={s.input} placeholder="e.g. Coffee beans" value={ingForm.name} onChangeText={(v) => setIngForm({ ...ingForm, name: v, err: null })} />
+              <Text style={s.label}>Unit</Text>
+              <TextInput style={s.input} placeholder="e.g. g, ml, pcs" autoCapitalize="none" value={ingForm.unit} onChangeText={(v) => setIngForm({ ...ingForm, unit: v, err: null })} />
+              <Chips opts={UNITS.map((u) => [u, u])} cur={ingForm.unit} on={(v) => setIngForm({ ...ingForm, unit: v, err: null })} />
+              {!ingForm.id && (
+                <>
+                  <Text style={s.label}>Starting stock</Text>
+                  <TextInput style={s.input} keyboardType="decimal-pad" placeholder="0" value={ingForm.stock} onChangeText={(v) => setIngForm({ ...ingForm, stock: v, err: null })} />
+                </>
+              )}
+              <Text style={s.label}>Reorder level (warn when stock is at or below this)</Text>
+              <TextInput style={s.input} keyboardType="decimal-pad" placeholder="0" value={ingForm.reorder} onChangeText={(v) => setIngForm({ ...ingForm, reorder: v, err: null })} />
+              {ingForm.err && <Text style={s.error}>{ingForm.err}</Text>}
+              <TouchableOpacity style={s.primary} onPress={saveIngredient} disabled={ingForm.busy}>
+                {ingForm.busy ? <ActivityIndicator color="#fff" /> : <Text style={s.primaryText}>Save</Text>}
+              </TouchableOpacity>
+              <TouchableOpacity style={s.cancel} onPress={() => setIngForm(null)}><Text style={s.cancelText}>Cancel</Text></TouchableOpacity>
+            </ScrollView>
+          )}
+        </View>
+      </Modal>
+
+      <Modal visible={!!acctForm} transparent animationType="slide" onRequestClose={() => setAcctForm(null)}>
+        <View style={s.backdrop}>
+          {acctForm && (
+            <ScrollView style={s.sheetWrap} contentContainerStyle={s.sheet} keyboardShouldPersistTaps="handled">
+              <Text style={s.sheetTitle}>{acctForm.id ? 'Edit account' : 'New account'}</Text>
+              <Text style={s.label}>Username</Text>
+              {acctForm.id
+                ? <Text style={s.bold}>{acctForm.username}</Text>
+                : <TextInput style={s.input} autoCapitalize="none" autoCorrect={false} placeholder="e.g. maria" value={acctForm.username} onChangeText={(v) => setAcctForm({ ...acctForm, username: v, err: null })} />}
+              {!acctForm.id && (
+                <>
+                  <Text style={s.label}>Password</Text>
+                  <TextInput style={s.input} secureTextEntry placeholder="At least 6 characters" value={acctForm.password} onChangeText={(v) => setAcctForm({ ...acctForm, password: v, err: null })} />
+                </>
+              )}
+              <Text style={s.label}>Role</Text>
+              <Chips opts={[['cashier', 'Cashier'], ['admin', 'Admin']]} cur={acctForm.role} on={(v) => setAcctForm({ ...acctForm, role: v, err: null })} />
+              {acctForm.err && <Text style={s.error}>{acctForm.err}</Text>}
+              <TouchableOpacity style={s.primary} onPress={saveAccount} disabled={acctForm.busy}>
+                {acctForm.busy ? <ActivityIndicator color="#fff" /> : <Text style={s.primaryText}>{acctForm.id ? 'Save role' : 'Create account'}</Text>}
+              </TouchableOpacity>
+              <TouchableOpacity style={s.cancel} onPress={() => setAcctForm(null)}><Text style={s.cancelText}>Cancel</Text></TouchableOpacity>
+            </ScrollView>
           )}
         </View>
       </Modal>
@@ -439,10 +630,14 @@ const s = StyleSheet.create({
   badge: { fontSize: 11, fontWeight: '700', paddingVertical: 2, paddingHorizontal: 8, borderRadius: 10, overflow: 'hidden', marginTop: 4 },
   badgeLow: { backgroundColor: '#fee2e2', color: '#991b1b' },
   badgeOk: { backgroundColor: '#dcfce7', color: '#166534' },
-  bars: { flexDirection: 'row', alignItems: 'flex-end', height: 120, gap: 6 },
-  barCol: { flex: 1, height: '100%', justifyContent: 'flex-end', alignItems: 'center' },
+  chart: { flexDirection: 'row', alignItems: 'flex-end', gap: 6, marginTop: 10 },
+  barCol: { flex: 1, alignItems: 'center', justifyContent: 'flex-end' },
   bar: { width: '100%', backgroundColor: '#6366f1', borderTopLeftRadius: 4, borderTopRightRadius: 4 },
-  barLabel: { fontSize: 11, color: '#6b7280', marginTop: 2 },
+  barValue: { fontSize: 10, color: '#374151', fontWeight: '700', marginBottom: 3 },
+  barLabel: { fontSize: 11, color: '#6b7280', marginTop: 4 },
+  summary: { fontSize: 12, color: '#6b7280', marginBottom: 8, marginLeft: 2 },
+  dayHead: { flexDirection: 'row', justifyContent: 'space-between', paddingTop: 12, paddingBottom: 4 },
+  dayHeadText: { fontSize: 12, fontWeight: '800', color: '#4f46e5' },
   detail: { backgroundColor: '#f5f7ff', borderRadius: 8, padding: 10, marginBottom: 6 },
   detailRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 2 },
   tabs: { flexDirection: 'row', backgroundColor: '#fff', borderTopWidth: 1, borderTopColor: '#e5e7eb', paddingBottom: 18 },
