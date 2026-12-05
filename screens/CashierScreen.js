@@ -15,6 +15,8 @@ export default function CashierScreen({ userId, cashierName }) {
   const [received, setReceived] = useState('');
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [report, setReport] = useState(null);
+  const [history, setHistory] = useState(null);
+  const [openId, setOpenId] = useState(null);
 
   useEffect(() => {
     supabase.from('product_variants')
@@ -71,22 +73,36 @@ export default function CashierScreen({ userId, cashierName }) {
     });
   };
 
+  const loadHistory = async () => {
+    const { data, error } = await supabase.from('orders')
+      .select('id, total, payment_method, amount_received, created_at, order_items(product_name, size_label, unit_price, quantity)')
+      .eq('cashier_id', userId).order('created_at', { ascending: false }).limit(50);
+    if (error) return Alert.alert('Error', error.message);
+    setOpenId(null);
+    setHistory(data);
+  };
+
   if (loading) return <View style={s.center}><ActivityIndicator size="large" color="#4f46e5" /></View>;
 
   return (
     <View style={s.container}>
       <StatusBar style="light" />
       <View style={s.header}>
-        <View>
-          <Text style={s.brand}>Vendora</Text>
-          <Text style={s.cashier}>Cashier: {cashierName}</Text>
-        </View>
-        <View style={s.row}>
-          <TouchableOpacity style={s.headerBtn} onPress={endOfDay}>
-            <Text style={s.headerBtnText}>End of Day</Text>
-          </TouchableOpacity>
+        <View style={s.headerTop}>
+          <View>
+            <Text style={s.brand}>Vendora</Text>
+            <Text style={s.cashier}>Cashier: {cashierName}</Text>
+          </View>
           <TouchableOpacity style={[s.headerBtn, s.logoutBtn]} onPress={() => supabase.auth.signOut()}>
             <Text style={s.headerBtnText}>Log out</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={s.row}>
+          <TouchableOpacity style={[s.headerBtn, s.flex]} onPress={loadHistory}>
+            <Text style={s.headerBtnText}>📋 Transaction History</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[s.headerBtn, s.flex]} onPress={endOfDay}>
+            <Text style={s.headerBtnText}>🧾 End of Day</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -203,6 +219,46 @@ export default function CashierScreen({ userId, cashierName }) {
           </View>
         </View>
       </Modal>
+
+      <Modal visible={!!history} transparent animationType="slide" onRequestClose={() => setHistory(null)}>
+        <View style={s.backdrop}>
+          <View style={[s.sheet, s.tall]}>
+            <Text style={s.sheetTitle}>Transaction History</Text>
+            <Text style={s.itemSub}>Your latest {history?.length || 0} sales</Text>
+            <ScrollView style={s.historyList}>
+              {history?.length === 0 && <Text style={s.empty}>No transactions yet.</Text>}
+              {history?.map((o) => (
+                <View key={o.id}>
+                  <TouchableOpacity style={s.historyRow} onPress={() => setOpenId(openId === o.id ? null : o.id)}>
+                    <View style={s.flex}>
+                      <Text style={s.bold}>{o.payment_method} · {peso(o.total)}</Text>
+                      <Text style={s.itemSub}>{new Date(o.created_at).toLocaleString()}</Text>
+                    </View>
+                    <Text style={s.itemSub}>{openId === o.id ? '▲' : '▼'}</Text>
+                  </TouchableOpacity>
+                  {openId === o.id && (
+                    <View style={s.detail}>
+                      {o.order_items.map((i, n) => (
+                        <View key={n} style={s.reportRow}>
+                          <Text>{i.product_name}{i.size_label ? ` (${i.size_label})` : ''} × {i.quantity}</Text>
+                          <Text>{peso(i.unit_price * i.quantity)}</Text>
+                        </View>
+                      ))}
+                      <View style={s.reportRow}>
+                        <Text style={s.itemSub}>Paid / Change</Text>
+                        <Text>{peso(o.amount_received ?? o.total)} / {peso(Math.max(0, (o.amount_received ?? o.total) - o.total))}</Text>
+                      </View>
+                    </View>
+                  )}
+                </View>
+              ))}
+            </ScrollView>
+            <TouchableOpacity style={s.checkoutBtn} onPress={() => setHistory(null)}>
+              <Text style={s.checkoutText}>Close</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -213,10 +269,11 @@ const s = StyleSheet.create({
   flex: { flex: 1 },
   row: { flexDirection: 'row', gap: 8 },
   bold: { fontWeight: '700' },
-  header: { backgroundColor: '#4f46e5', paddingTop: 52, paddingBottom: 16, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  header: { backgroundColor: '#4f46e5', paddingTop: 52, paddingBottom: 14, paddingHorizontal: 16, gap: 12 },
+  headerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   brand: { color: '#fff', fontSize: 22, fontWeight: '800' },
   cashier: { color: '#c7d2fe', fontSize: 13, marginTop: 2 },
-  headerBtn: { backgroundColor: '#6366f1', paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8 },
+  headerBtn: { backgroundColor: '#6366f1', paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, alignItems: 'center' },
   logoutBtn: { backgroundColor: '#ef4444' },
   headerBtnText: { color: '#fff', fontWeight: '700', fontSize: 12 },
   chips: { padding: 12, gap: 8 },
@@ -260,4 +317,8 @@ const s = StyleSheet.create({
   cancel: { alignItems: 'center', padding: 12 },
   cancelText: { color: '#6b7280', fontWeight: '600' },
   reportRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 },
+  tall: { maxHeight: '85%' },
+  historyList: { marginTop: 8 },
+  historyRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderTopWidth: 1, borderTopColor: '#f3f4f6' },
+  detail: { backgroundColor: '#f5f7ff', borderRadius: 8, paddingHorizontal: 10, marginBottom: 6 },
 });
