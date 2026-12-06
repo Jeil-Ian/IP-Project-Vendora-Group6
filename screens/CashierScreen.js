@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { supabase } from '../lib/supabase';
 
 const MODES = ['Cash', 'GCash', 'Card'];
+const END_OF_DAY_HOUR = 21;
 const peso = (n) => '₱' + Number(n).toFixed(2);
 
 export default function CashierScreen({ userId, cashierName }) {
@@ -60,6 +61,7 @@ export default function CashierScreen({ userId, cashierName }) {
   };
 
   const endOfDay = async () => {
+    if (new Date().getHours() < END_OF_DAY_HOUR) return Alert.alert('Not yet', "It isn't time yet. End of Day opens at 9:00 PM.");
     const start = new Date();
     start.setHours(0, 0, 0, 0);
     const { data, error } = await supabase.from('orders').select('total, payment_method')
