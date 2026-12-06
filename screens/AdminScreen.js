@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { createClient } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import HolidaysScreen from './HolidaysScreen';
+import WeatherSales from './WeatherSales';
 
 const MODES = ['Cash', 'GCash', 'Card'];
 const TABS = [['dash', '📊', 'Dashboard'], ['sales', '🧾', 'Sales'], ['prod', '📦', 'Products'], ['inv', '🥬', 'Inventory'], ['hol', '🎉', 'Holidays'], ['staff', '👥', 'Staff']];
@@ -296,6 +297,7 @@ export default function AdminScreen({ userId, adminName }) {
           </View>
         )}
       </View>
+      <WeatherSales sales={sales} />
       <View style={s.panel}>
         <Text style={s.panelTitle}>Best sellers over time</Text>
         <Chips opts={[['day', 'Daily'], ['week', 'Weekly'], ['month', 'Monthly']]} cur={bsPeriod} on={setBsPeriod} />
