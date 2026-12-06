@@ -3,9 +3,10 @@ import { View, Text, TouchableOpacity, ScrollView, TextInput, Modal, Switch, Ale
 import { StatusBar } from 'expo-status-bar';
 import { createClient } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
+import HolidaysScreen from './HolidaysScreen';
 
 const MODES = ['Cash', 'GCash', 'Card'];
-const TABS = [['dash', '📊', 'Dashboard'], ['sales', '🧾', 'Sales'], ['prod', '📦', 'Products'], ['inv', '🥬', 'Inventory'], ['staff', '👥', 'Staff']];
+const TABS = [['dash', '📊', 'Dashboard'], ['sales', '🧾', 'Sales'], ['prod', '📦', 'Products'], ['inv', '🥬', 'Inventory'], ['hol', '🎉', 'Holidays'], ['staff', '👥', 'Staff']];
 const RANGES = [[1, 'Today'], [7, '7 days'], [30, '30 days'], [0, 'All']];
 const peso = (n) => '₱' + Number(n || 0).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 const pad = (n) => String(n).padStart(2, '0');
@@ -18,7 +19,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const UNITS = ['g', 'kg', 'ml', 'L', 'pcs'];
 const short = (v) => (v >= 1000 ? (v / 1000).toFixed(1).replace('.0', '') + 'k' : String(Math.round(v)));
-const weekStart = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+const weekStart = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - x.getDay()); return x; };
 const monthKey = (d) => { const x = new Date(d); return x.getFullYear() + '-' + pad(x.getMonth() + 1); };
 const periodLabel = (kind, k) => {
   const [y, m, d] = k.split('-').map(Number);
@@ -460,6 +461,7 @@ export default function AdminScreen({ userId, adminName }) {
         {tab === 'sales' && Sales()}
         {tab === 'prod' && Products()}
         {tab === 'inv' && Inventory()}
+        {tab === 'hol' && <HolidaysScreen sales={sales} ingredients={ingredients} />} 
         {tab === 'staff' && Staff()}
       </ScrollView>
 
