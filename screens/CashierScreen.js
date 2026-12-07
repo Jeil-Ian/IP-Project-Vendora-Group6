@@ -62,7 +62,7 @@ export default function CashierScreen({ userId, cashierName }) {
 
   const endOfDay = async () => {
     const d = new Date();
-    if (d.getHours() * 60 + d.getMinutes() < END_OF_DAY_TIME) return Alert.alert('Not yet', "It isn't time yet. End of Day opens at 8:30 PM. -Kenji");
+    if (d.getHours() * 60 + d.getMinutes() < END_OF_DAY_TIME) return Alert.alert('Not yet', "It isn't time yet. End of Day opens at 8:30 PM. -Allyn");
     const start = new Date();
     start.setHours(0, 0, 0, 0);
     const { data, error } = await supabase.from('orders').select('total, payment_method')

@@ -5,9 +5,10 @@ import { createClient } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import HolidaysScreen from './HolidaysScreen';
 import WeatherSales from './WeatherSales';
+import ReportsScreen from './ReportsScreen';
 
 const MODES = ['Cash', 'GCash', 'Card'];
-const TABS = [['dash', '📊', 'Dashboard'], ['sales', '🧾', 'Sales'], ['prod', '📦', 'Products'], ['inv', '🥬', 'Inventory'], ['hol', '🎉', 'Holidays'], ['staff', '👥', 'Staff']];
+const TABS = [['dash', '📊', 'Dashboard'], ['sales', '🧾', 'Sales'], ['prod', '📦', 'Products'], ['inv', '🥬', 'Inventory'], ['hol', '🎉', 'Holidays'], ['rep', '📑', 'Reports'], ['staff', '👥', 'Staff']];
 const RANGES = [[1, 'Today'], [7, '7 days'], [30, '30 days'], [0, 'All']];
 const peso = (n) => '₱' + Number(n || 0).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 const pad = (n) => String(n).padStart(2, '0');
@@ -464,6 +465,7 @@ export default function AdminScreen({ userId, adminName }) {
         {tab === 'prod' && Products()}
         {tab === 'inv' && Inventory()}
         {tab === 'hol' && <HolidaysScreen sales={sales} ingredients={ingredients} />} 
+        {tab === 'rep' && <ReportsScreen sales={sales} />}
         {tab === 'staff' && Staff()}
       </ScrollView>
 
